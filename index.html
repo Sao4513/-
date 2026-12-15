@@ -1,1 +1,451 @@
-<h1>길치 탈출 내비게이션</h1>
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>길치 탈출! A* 랜드마크 내비게이션</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: #121212;
+    color: #fff;
+    font-family: 'Malgun Gothic', -apple-system, sans-serif;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow: hidden;
+  }
+
+  /* 상단 컨트롤 바 */
+  .top-bar {
+    background: #1e1e2e;
+    padding: 12px 16px;
+    border-bottom: 1px solid #2e2e48;
+    z-index: 10;
+  }
+  .header-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+  }
+  h1 { font-size: 17px; color: #4ecca3; }
+  .sensor-btn {
+    background: #4ecca3;
+    color: #121212;
+    border: none;
+    padding: 6px 12px;
+    border-radius: 6px;
+    font-weight: bold;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  /* 모드 선택 스위치 */
+  .mode-group {
+    display: flex;
+    gap: 8px;
+  }
+  .mode-btn {
+    flex: 1;
+    padding: 9px;
+    border: 1.5px solid #3a3a52;
+    border-radius: 8px;
+    background: #252538;
+    color: #aaa;
+    font-weight: bold;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .mode-btn.active.fast {
+    border-color: #ff6b6b;
+    background: rgba(255, 107, 107, 0.2);
+    color: #ff6b6b;
+  }
+  .mode-btn.active.safe {
+    border-color: #4ecca3;
+    background: rgba(78, 204, 163, 0.2);
+    color: #4ecca3;
+  }
+
+  /* 카카오맵 영역 */
+  #map {
+    flex: 1;
+    width: 100%;
+    position: relative;
+  }
+
+  /* 하단 길치 맞춤형 1인칭 나침반 가이드 패널 */
+  .bottom-panel {
+    background: #1e1e2e;
+    padding: 14px 16px;
+    border-top: 2px solid #4ecca3;
+    border-radius: 16px 16px 0 0;
+    z-index: 10;
+  }
+  .navi-flex {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 10px;
+  }
+  .compass-ring {
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    border: 3px solid #ffd369;
+    background: #141422;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  #arrowIcon {
+    font-size: 34px;
+    transition: transform 0.15s ease-out;
+  }
+  .guide-text-box { flex: 1; }
+  .guide-main { font-size: 16px; font-weight: bold; color: #ffd369; margin-bottom: 4px; }
+  .guide-sub { font-size: 12px; color: #b8c1ec; }
+
+  /* A* 수학 연산 로그창 */
+  .astar-log {
+    background: #0d0d14;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-family: monospace;
+    font-size: 11px;
+    color: #00ff66;
+    line-height: 1.4;
+  }
+</style>
+<!-- 카카오맵 SDK (libraries=services 필수: 주변 편의점/카페 검색용) -->
+<script type="text/javascript" src="https://dapi.kakao.com/v2/maps/sdk.js?appkey=d61dc442805027c2a1f6393892530d61&libraries=services"></script>
+</head>
+  <body>
+
+<div class="top-bar">
+  <div class="header-row">
+    <h1>🧭 A* 길치 탈출 내비게이션</h1>
+    <button class="sensor-btn" onclick="initRealSensors()">📡 GPS·나침반 켜기</button>
+  </div>
+  <div class="mode-group">
+    <button id="btnFast" class="mode-btn fast active" onclick="changeMode('fast')">⚡ 최단 경로 (거리 우선)</button>
+    <button id="btnSafe" class="mode-btn safe" onclick="changeMode('safe')">🛡️ 안심 경로 (랜드마크 우선)</button>
+  </div>
+</div>
+
+<div id="map"></div>
+
+<div class="bottom-panel">
+  <div class="navi-flex">
+    <div class="compass-ring">
+      <div id="arrowIcon">⬆️</div>
+    </div>
+    <div class="guide-text-box">
+      <div id="guideMain" class="guide-main">지도를 터치해 목적지를 찍으세요!</div>
+      <div id="guideSub" class="guide-sub">주변 편의점·카페를 자동으로 스캔해 랜드마크 경로를 만듭니다.</div>
+    </div>
+  </div>
+  <div id="astarLog" class="astar-log">
+    [A* 엔진 대기 중] 지도 위 가고 싶은 곳을 클릭하면 f(n) = g(n) + h(n) 탐색을 시작합니다.
+  </div>
+</div>
+
+<script>
+let map, placesService;
+let userLat = 35.2445, userLon = 129.2220; // 초기 기본 좌표 (GPS 연결 시 자동 갱신)
+let userHeading = 0; // 스마트폰 나침반 각도
+let goalLat = null, goalLon = null;
+let currentMode = 'fast';
+
+let userMarker = null, goalMarker = null;
+let landmarkMarkers = [];
+let pathPolyline = null;
+let computedPath = [];
+let currentStep = 1;
+
+// 1. 카카오맵 초기화
+window.onload = function() {
+  if (typeof kakao === 'undefined') {
+    document.getElementById('guideMain').innerText = "⚠️ 카카오 API 키 확인 필요!";
+    document.getElementById('guideSub').innerText = "코드의 appkey 부분과 카카오 개발자 센터 도메인/맵 ON 설정을 확인하세요.";
+    return;
+  }
+
+  const container = document.getElementById('map');
+  map = new kakao.maps.Map(container, {
+    center: new kakao.maps.LatLng(userLat, userLon),
+    level: 3
+  });
+  placesService = new kakao.maps.services.Places();
+
+  updateUserMarker();
+
+  // 지도 클릭 시 목적지 설정 및 A* 탐색 실행
+  kakao.maps.event.addListener(map, 'click', function(mouseEvent) {
+    const latlng = mouseEvent.latLng;
+    goalLat = latlng.getLat();
+    goalLon = latlng.getLng();
+
+    if (goalMarker) goalMarker.setMap(null);
+    goalMarker = new kakao.maps.Marker({ position: latlng, map: map });
+
+    buildLandmarkGraphAndRoute();
+  });
+
+  // 시작 시 현재 GPS 한 번 가져오기 시도
+  if ("geolocation" in navigator) {
+    navigator.geolocation.getCurrentPosition(pos => {
+      userLat = pos.coords.latitude;
+      userLon = pos.coords.longitude;
+      const loc = new kakao.maps.LatLng(userLat, userLon);
+      map.setCenter(loc);
+      updateUserMarker();
+    });
+  }
+};
+
+function updateUserMarker() {
+  const pos = new kakao.maps.LatLng(userLat, userLon);
+  if (!userMarker) {
+    userMarker = new kakao.maps.Marker({
+      position: pos,
+      map: map,
+      title: "내 위치"
+    });
+  } else {
+    userMarker.setPosition(pos);
+  }
+}
+
+// 2. 하버사인 공식 (두 위경도 좌표 간 실제 거리 m)
+function haversine(lat1, lon1, lat2, lon2) {
+  const R = 6371e3;
+  const rad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * rad;
+  const dLon = (lon2 - lon1) * rad;
+  const a = Math.sin(dLat/2)**2 + Math.cos(lat1*rad)*Math.cos(lat2*rad)*Math.sin(dLon/2)**2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+// 3. 목표 방위각 계산 (북쪽 0도 기준 시계방향)
+function getBearing(lat1, lon1, lat2, lon2) {
+  const rad = Math.PI / 180;
+  const y = Math.sin((lon2 - lon1) * rad) * Math.cos(lat2 * rad);
+  const x = Math.cos(lat1 * rad) * Math.sin(lat2 * rad) -
+            Math.sin(lat1 * rad) * Math.cos(lat2 * rad) * Math.cos((lon2 - lon1) * rad);
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+
+// 4. 카카오 로컬 API로 주변 실제 편의점(CS2)·카페(CE7) 랜드마크 검색 후 A* 실행
+function buildLandmarkGraphAndRoute() {
+  if (!goalLat) return;
+
+  // 기존 랜드마크 마커 초기화
+  landmarkMarkers.forEach(m => m.setMap(null));
+  landmarkMarkers = [];
+
+  const midLat = (userLat + goalLat) / 2;
+  const midLon = (userLon + goalLon) / 2;
+  const centerLoc = new kakao.maps.LatLng(midLat, midLon);
+
+  // 주변 편의점(CS2) 검색
+  placesService.categorySearch('CS2', (data1, status1) => {
+    // 주변 카페(CE7) 추가 검색
+    placesService.categorySearch('CE7', (data2, status2) => {
+      const places = [];
+      if (status1 === kakao.maps.services.Status.OK) places.push(...data1.slice(0, 6));
+      if (status2 === kakao.maps.services.Status.OK) places.push(...data2.slice(0, 6));
+
+      // 그래프 노드 구성: 출발지 + 실제 편의점/카페 + 어두운 가상 지름길 노드 + 목적지
+      const graphNodes = [
+        { id: 'START', name: '현재 내 위치', lat: userLat, lon: userLon, isLandmark: true },
+        { id: 'GOAL', name: '최종 목적지', lat: goalLat, lon: goalLon, isLandmark: true },
+        // 길치가 길 잃기 쉬운 골목 지름길 가상 노드 (직선 중간 지점)
+        { id: 'ALLEY', name: '간판 없는 좁은 골목', lat: midLat, lon: midLon, isLandmark: false }
+      ];
+
+      places.forEach((p, idx) => {
+        const lat = parseFloat(p.y);
+        const lon = parseFloat(p.x);
+        graphNodes.push({
+          id: 'LM_' + idx,
+          name: p.place_name,
+          lat: lat,
+          lon: lon,
+          isLandmark: true
+        });
+
+        // 지도에 작은 랜드마크 표시
+        const marker = new kakao.maps.Marker({
+          position: new kakao.maps.LatLng(lat, lon),
+          map: map,
+          title: p.place_name
+        });
+        landmarkMarkers.push(marker);
+      });
+
+      runAStar(graphNodes);
+    }, { location: centerLoc, radius: 500 });
+  }, { location: centerLoc, radius: 500 });
+}
+
+// 5. A*(에이스타) 최단/안심 경로 탐색 알고리즘: f(n) = g(n) + h(n)
+function runAStar(nodes) {
+  const openSet = new Set(['START']);
+  const cameFrom = {};
+  const gScore = {}; // 출발지부터의 실제 누적 비용
+  const fScore = {}; // g(n) + h(n) 총 예상 비용
+
+  nodes.forEach(n => {
+    gScore[n.id] = Infinity;
+    fScore[n.id] = Infinity;
+  });
+
+  const startNode = nodes.find(n => n.id === 'START');
+  const goalNode = nodes.find(n => n.id === 'GOAL');
+
+  gScore['START'] = 0;
+  fScore['START'] = haversine(startNode.lat, startNode.lon, goalNode.lat, goalNode.lon);
+
+  while (openSet.size > 0) {
+    // f(n) 값이 가장 작은 노드 선택
+    let currId = null;
+    openSet.forEach(id => {
+      if (!currId || fScore[id] < fScore[currId]) currId = id;
+    });
+
+    if (currId === 'GOAL') {
+      // 경로 역추적 완성
+      const totalPath = [];
+      let temp = 'GOAL';
+      while (temp) {
+        totalPath.unshift(nodes.find(n => n.id === temp));
+        temp = cameFrom[temp];
+      }
+      computedPath = totalPath;
+      currentStep = 1;
+      drawRouteOnMap();
+      updateCompassGuide(gScore['GOAL']);
+      return;
+    }
+
+    openSet.delete(currId);
+    const currNode = nodes.find(n => n.id === currId);
+
+    // 인접 노드 탐색 (거리 350m 이내 연결 가능)
+    nodes.forEach(neighbor => {
+      if (neighbor.id === currId) return;
+      const dist = haversine(currNode.lat, currNode.lon, neighbor.lat, neighbor.lon);
+      if (dist > 350 && neighbor.id !== 'GOAL') return;
+
+      // ★ 모드별 가중치(Weight) 적용 핵심 로직 ★
+      let edgeCost = dist;
+      if (currentMode === 'safe') {
+        if (!neighbor.isLandmark) {
+          edgeCost = dist * 2.2; // 랜드마크(간판) 없는 골목길은 비용 2.2배 페널티!
+        } else if (neighbor.id.startsWith('LM_')) {
+          edgeCost = dist * 0.65; // 편의점·카페가 있는 큰길은 비용 35% 할인 보너스!
+        }
+      }
+
+      const tentativeG = gScore[currId] + edgeCost;
+      if (tentativeG < gScore[neighbor.id]) {
+        cameFrom[neighbor.id] = currId;
+        gScore[neighbor.id] = tentativeG;
+        // 휴리스틱 h(n): 목적지까지의 직선 하버사인 거리
+        const h = haversine(neighbor.lat, neighbor.lon, goalNode.lat, goalNode.lon);
+        fScore[neighbor.id] = gScore[neighbor.id] + h;
+        openSet.add(neighbor.id);
+      }
+    });
+  }
+}
+
+// 6. 지도에 A* 경로 선(Polyline) 그리기
+function drawRouteOnMap() {
+  if (pathPolyline) pathPolyline.setMap(null);
+
+  const lineCoords = computedPath.map(n => new kakao.maps.LatLng(n.lat, n.lon));
+  pathPolyline = new kakao.maps.Polyline({
+    path: lineCoords,
+    strokeWeight: 6,
+    strokeColor: currentMode === 'fast' ? '#ff6b6b' : '#4ecca3',
+    strokeOpacity: 0.9,
+    strokeStyle: 'solid'
+  });
+  pathPolyline.setMap(map);
+}
+
+// 7. 1인칭 나침반 화살표 및 A* 수학 로그 업데이트
+function updateCompassGuide(totalCost = 0) {
+  if (!computedPath || computedPath.length <= 1) return;
+
+  const target = computedPath[currentStep];
+  const dist = haversine(userLat, userLon, target.lat, target.lon);
+  const targetBearing = getBearing(userLat, userLon, target.lat, target.lon);
+  const relAngle = (targetBearing - userHeading + 540) % 360 - 180;
+
+  document.getElementById('arrowIcon').style.transform = `rotate(${relAngle}deg)`;
+
+  let dirMsg = "그대로 직진하세요";
+  if (relAngle > 25 && relAngle <= 135) dirMsg = "오른쪽으로 몸을 돌리세요";
+  else if (relAngle < -25 && relAngle >= -135) dirMsg = "왼쪽으로 몸을 돌리세요";
+  else if (Math.abs(relAngle) > 135) dirMsg = "뒤로 돌아서 가세요";
+
+  document.getElementById('guideMain').innerText = `[${target.name}] 쪽으로 ${dirMsg}`;
+  document.getElementById('guideSub').innerText = `다음 랜드마크까지 ${Math.round(dist)}m (총 ${computedPath.length - 1}단계)`;
+
+  const routeNames = computedPath.map(n => n.name).join(' → ');
+  document.getElementById('astarLog').innerHTML = `
+    [A* 경로]: ${routeNames}<br>
+    [최종 비용 f(goal)]: ${Math.round(totalCost)} | [현재 방위편차]: ${Math.round(relAngle)}°
+  `;
+
+  // 15m 이내 접근 시 다음 경유지로 자동 전환
+  if (dist < 15 && currentStep < computedPath.length - 1) {
+    currentStep++;
+    updateCompassGuide(totalCost);
+  }
+}
+
+function changeMode(mode) {
+  currentMode = mode;
+  document.getElementById('btnFast').classList.toggle('active', mode === 'fast');
+  document.getElementById('btnSafe').classList.toggle('active', mode === 'safe');
+  buildLandmarkGraphAndRoute();
+}
+
+// 8. 스마트폰 실제 GPS + 나침반 센서 연결
+function initRealSensors() {
+  if ("geolocation" in navigator) {
+    navigator.geolocation.watchPosition(pos => {
+      userLat = pos.coords.latitude;
+      userLon = pos.coords.longitude;
+      updateUserMarker();
+      updateCompassGuide();
+    }, err => alert("위치 권한을 허용해주세요!"), { enableHighAccuracy: true });
+  }
+
+  if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+    DeviceOrientationEvent.requestPermission().then(res => {
+      if (res === 'granted') window.addEventListener('deviceorientation', onOrientation);
+    });
+  } else {
+    window.addEventListener('deviceorientationabsolute', onOrientation);
+    window.addEventListener('deviceorientation', onOrientation);
+  }
+  alert("📡 실시간 GPS 및 나침반 센서가 연결되었습니다!");
+}
+
+function onOrientation(e) {
+  const heading = e.webkitCompassHeading || (360 - e.alpha);
+  if (heading !== undefined) {
+    userHeading = heading;
+    updateCompassGuide();
+  }
+}
+</script>
+</body>
+</html>
